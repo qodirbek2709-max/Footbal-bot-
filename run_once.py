@@ -1,8 +1,7 @@
 """
 GitHub Actions uchun: botni BIR MARTA ishga tushiradi.
-- O'yin jadvali/e'lonlar: football_bot.py dagi match_loop (o'zgarmagan).
-- Yangiliklar, transferlar, mashg'ulot videolari: shu faylning o'zi (news_loop ishlatilmaydi).
-football_bot.py ga tegilmaydi. Tokenlar GitHub Secrets'dan olinadi.
+- Yangiliklar, transferlar, mashg'ulot videolari, o'yinlar jadvali, e'lonlar, chat javoblari: shu fayl.
+- football_bot.py dan faqat yordamchi funksiyalar olinadi (o'zgarmaydi). Tokenlar GitHub Secrets'dan olinadi.
 Faqat standart kutubxona + python-telegram-bot kerak.
 """
 import asyncio
@@ -115,22 +114,6 @@ RX_TRAIN = _rx(TRAIN_WORDS)
 
 
 # ---------------------------------------------------------------- yordamchilar
-class StopLoop(Exception):
-    """Sikl oxiridagi uzun kutishga yetganda siklni to'xtatadi."""
-
-
-_real_sleep = asyncio.sleep
-
-
-async def _sleep(seconds, *args, **kwargs):
-    if seconds >= 60:
-        raise StopLoop
-    await _real_sleep(seconds, *args, **kwargs)
-
-
-asyncio.sleep = _sleep
-
-
 def _local(tag):
     return tag.split("}")[-1].lower()
 
@@ -350,6 +333,216 @@ async def news_once(bot, cfg, state):
     print(f"Yangilik: {sent_news}, video: {sent_video}")
 
 
+# ---------------------------------------------------------------- o'yinlar
+LINK_MIN_BEFORE = 10   # jonli efir havolasi o'yindan necha daqiqa oldin tashlanadi
+MAX_WAIT_MIN = 25      # shu ishga tushish ichida eng ko'pi bilan necha daqiqa kutadi
+
+# Jonli efir faqat shu klublar ishtirok etgan o'yinlar uchun
+IMPORTANT = re.compile(
+    r"real madrid|fc barcelona|barça|barca\b|arsenal|manchester city|man city|liverpool|"
+    r"manchester united|man united|chelsea|tottenham|bayern|paris saint|psg|atl[eé]tico|"
+    r"internazionale|\binter\b|ac milan|juventus|dortmund|napoli|leverkusen",
+    re.I,
+)
+
+# football-data.org dan tashqari qo'shimcha turnirlar (ESPN ochiq ma'lumoti).
+# Faqat jadvalga qo'shiladi, jonli efir yo'q. Ishlamasa log'ga yoziladi.
+ESPN_LEAGUES = [
+    ("uefa.nations", "Millatlar ligasi", "UNL"),
+    ("fifa.friendly", "Terma jamoalar do'stlik o'yini", "TERMA"),
+    ("uzb.1", "O'zbekiston chempionati", "UZB"),
+]
+
+
+def _fd_matches(cfg, today):
+    params = {
+        "competitions": cfg["competitions"],
+        "dateFrom": (today - timedelta(days=1)).isoformat(),
+        "dateTo": (today + timedelta(days=1)).isoformat(),
+    }
+    data = fb.fd_get(cfg, "/matches", params)
+    out = []
+    for m in data.get("matches", []):
+        if m.get("status") in ("POSTPONED", "CANCELLED", "SUSPENDED"):
+            continue
+        h, a = m["homeTeam"], m["awayTeam"]
+        comp = m.get("competition", {})
+        full = f"{h.get('name', '')} {h.get('shortName', '')} {a.get('name', '')} {a.get('shortName', '')}"
+        out.append({
+            "key": str(m["id"]), "src": "fd", "raw": m,
+            "utc": fb.parse_utc(m["utcDate"]),
+            "home": fb.team_name(h), "away": fb.team_name(a),
+            "comp": comp.get("name", ""), "code": comp.get("code") or comp.get("name", "")[:10],
+            "important": bool(IMPORTANT.search(full)),
+        })
+    return out
+
+
+def _espn_matches(slug, label, code, today):
+    d1 = (today - timedelta(days=1)).strftime("%Y%m%d")
+    d2 = (today + timedelta(days=1)).strftime("%Y%m%d")
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={d1}-{d2}&limit=100"
+    data = json.loads(_fetch(url))
+    out = []
+    for ev in data.get("events", []):
+        try:
+            if ev["status"]["type"]["state"] != "pre":
+                continue
+            comps = ev["competitions"][0]["competitors"]
+            home = next(c for c in comps if c.get("homeAway") == "home")["team"]
+            away = next(c for c in comps if c.get("homeAway") == "away")["team"]
+            hn = home.get("shortDisplayName") or home.get("displayName")
+            an = away.get("shortDisplayName") or away.get("displayName")
+            if RX_BAD.search(f"{hn} {an}"):
+                continue
+            out.append({
+                "key": f"espn{ev['id']}", "src": "espn", "raw": ev,
+                "utc": _parse_date(ev["date"]), "home": hn, "away": an,
+                "comp": label, "code": code, "important": False,
+            })
+        except Exception:
+            continue
+    return out
+
+
+async def collect_matches(cfg, today):
+    matches = []
+    try:
+        matches += await asyncio.to_thread(_fd_matches, cfg, today)
+    except Exception as e:
+        print("football-data xatosi:", repr(e)[:200])
+    for slug, label, code in ESPN_LEAGUES:
+        try:
+            got = await asyncio.to_thread(_espn_matches, slug, label, code, today)
+            print(f"ESPN {slug}: {len(got)} ta o'yin")
+            matches += got
+        except Exception as e:
+            print(f"ESPN {slug} o'qib bo'lmadi:", repr(e)[:150])
+    return [m for m in matches if m["utc"]]
+
+
+async def post_schedule(bot, cfg, matches, local_now):
+    rows, lines = [], []
+    for m in matches:
+        ko = m["utc"].astimezone(fb.TZ).strftime("%H:%M")
+        mark = "🔥 " if m["important"] else ""
+        rows.append((ko, m["home"], m["away"], m["code"]))
+        lines.append(f"🕒 {ko} — {mark}{m['home']} vs {m['away']} ({m['comp']})")
+    date_text = fb.uz_date(local_now)
+    photo = None
+    try:
+        photo = fb.make_schedule_image(rows[:12], date_text)
+    except Exception as e:
+        print("Jadval rasmi yaratilmadi:", e)
+    head = f"📅 Bugungi o'yinlar — {date_text}"
+    footer = fb.footer_channel(cfg)
+    text = head + "\n\n" + "\n".join(lines) + "\n\n" + footer
+    if photo is not None and len(text) <= 1024:
+        await fb.send(bot, cfg, text, photo)
+    else:
+        if photo is not None:
+            await fb.send(bot, cfg, head + "\n\n" + footer, photo)
+        await bot.send_message(chat_id=cfg["channel"], text=text[:4096])
+
+
+async def announce(bot, cfg, m, mins):
+    raw = m["raw"]
+    hname, aname = m["home"], m["away"]
+    ko = m["utc"].astimezone(fb.TZ).strftime("%H:%M")
+    hform = await asyncio.to_thread(fb.team_form, cfg, raw["homeTeam"]["id"])
+    await asyncio.sleep(7)  # bepul limit: daqiqasiga 10 ta so'rov
+    aform = await asyncio.to_thread(fb.team_form, cfg, raw["awayTeam"]["id"])
+    photo = None
+    if hform or aform:
+        try:
+            photo = fb.make_form_image(hname, aname, hform, aform, m["comp"], ko)
+        except Exception as e:
+            print("Rasm yaratilmadi:", e)
+    first = (f"⏰ {LINK_MIN_BEFORE} daqiqadan keyin o'yin boshlanadi!" if mins >= LINK_MIN_BEFORE - 2
+             else "⏰ O'yin tez orada boshlanadi!")
+    lines = [first, "", f"🏟 {hname} — {aname}", f"🏆 {m['comp']}", f"🕒 Boshlanishi: {ko} (Toshkent vaqti)"]
+    if hform or aform:
+        lines += [
+            "",
+            "📊 Oxirgi 5 o'yin (G - g'alaba, D - durang, M - mag'lubiyat):",
+            f"🏠 {hname}: {' '.join(g['res'] for g in hform) or '-'}",
+            f"✈️ {aname}: {' '.join(g['res'] for g in aform) or '-'}",
+        ]
+    lines += ["", fb.footer_full(cfg)]
+    await fb.send(bot, cfg, "\n".join(lines), photo)
+
+
+async def matches_once(bot, cfg, state):
+    state.setdefault("announced", [])
+    now = datetime.now(timezone.utc)
+    local_now = datetime.now(fb.TZ)
+    today = local_now.date()
+    matches = await collect_matches(cfg, today)
+
+    # 1) ertalabki jadval: hamma turnirlar, jonli efir havolasisiz
+    if local_now.hour >= cfg["morning_hour"] and state.get("morning") != today.isoformat():
+        todays = sorted(
+            [m for m in matches if m["utc"].astimezone(fb.TZ).date() == today and m["utc"] > now],
+            key=lambda m: m["utc"],
+        )
+        if todays:
+            try:
+                await post_schedule(bot, cfg, todays, local_now)
+            except Exception as e:
+                print("Jadval xatosi:", repr(e))
+        state["morning"] = today.isoformat()
+
+    # 2) faqat mashhur klublar o'yini: havola o'yindan LINK_MIN_BEFORE daqiqa oldin
+    pending = sorted(
+        [m for m in matches
+         if m["src"] == "fd" and m["important"] and m["key"] not in state["announced"]
+         and 0 < (m["utc"] - datetime.now(timezone.utc)).total_seconds() / 60 <= LINK_MIN_BEFORE + MAX_WAIT_MIN],
+        key=lambda m: m["utc"],
+    )
+    for m in pending:
+        mins = (m["utc"] - datetime.now(timezone.utc)).total_seconds() / 60
+        if mins <= 0:
+            continue
+        wait = (mins - LINK_MIN_BEFORE) * 60
+        if wait > 0:
+            print(f"{m['home']} - {m['away']}: {wait / 60:.1f} daqiqa kutiladi")
+            await asyncio.sleep(wait)
+        mins = (m["utc"] - datetime.now(timezone.utc)).total_seconds() / 60
+        try:
+            await announce(bot, cfg, m, mins)
+        except Exception as e:
+            print("E'lon xatosi:", repr(e))
+        state["announced"].append(m["key"])
+        fb.save_json(fb.STATE_FILE, state)
+    state["announced"] = state["announced"][-500:]
+
+
+# ---------------------------------------------------------------- chat javoblari
+async def chat_once(bot, cfg, state):
+    """Botga shaxsiy yozilgan xabarlarga javob. Har ishga tushishda bir marta tekshiradi."""
+    updates = await bot.get_updates(offset=state.get("tg_offset"), timeout=0, allowed_updates=["message"])
+    admin = str(cfg.get("admin_id", "")).strip()
+    for u in updates:
+        state["tg_offset"] = u.update_id + 1
+        msg = u.message
+        if not msg or not msg.text or msg.chat.type != "private":
+            continue
+        text = msg.text.strip()
+        try:
+            if text.startswith("/id"):
+                await msg.reply_text(f"Sizning Telegram ID: {msg.from_user.id}")
+            elif text.startswith("/start"):
+                await msg.reply_text("Salom! Men futbol botman ⚽ Yangiliklar va o'yinlar kanalimizda.")
+            elif admin and str(msg.from_user.id) == admin:
+                await msg.reply_text("Salom, admin! Bot ishlayapti ✅")
+            else:
+                await msg.reply_text("Xabaringiz qabul qilindi. Admin tez orada javob beradi 🙌")
+                if admin:
+                    await bot.forward_message(chat_id=int(admin), from_chat_id=msg.chat_id, message_id=msg.message_id)
+        except Exception as e:
+            print("Chat javobi xatosi:", repr(e)[:150])
+
+
 # ---------------------------------------------------------------- asosiy
 def build_config():
     cfg = dict(fb.DEFAULTS)
@@ -366,16 +559,13 @@ async def main():
     cfg = build_config()
     state = fb.load_state()
     async with Bot(cfg["bot_token"]) as bot:
-        app = SimpleNamespace(bot=bot)
-        results = await asyncio.gather(
-            news_once(bot, cfg, state),
-            fb.match_loop(app, cfg, state),
-            return_exceptions=True,
-        )
-    for r in results:
-        if isinstance(r, Exception) and not isinstance(r, StopLoop):
-            print("Xato:", repr(r))
-    fb.save_json(fb.STATE_FILE, state)
+        # eng oxirida o'yin e'loni (u kutishi mumkin), shuning uchun tez ishlar oldin
+        for fn in (news_once, chat_once, matches_once):
+            try:
+                await fn(bot, cfg, state)
+            except Exception as e:
+                print(f"Xato ({fn.__name__}):", repr(e))
+            fb.save_json(fb.STATE_FILE, state)
     print("Tayyor.")
 
 
