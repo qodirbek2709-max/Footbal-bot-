@@ -599,26 +599,44 @@ def _who(msg):
 
 async def chat_once(bot, cfg, state):
     """Botga shaxsiy yozilgan xabarlarga javob. Har ishga tushishda bir marta tekshiradi."""
-    updates = await bot.get_updates(offset=state.get("tg_offset"), timeout=0, allowed_updates=["message"])
+    try:
+        info = await bot.get_webhook_info()
+        if getattr(info, "url", ""):
+            print("DIQQAT: botda webhook o'rnatilgan, xabarlarni olib bo'lmaydi. Webhook o'chirilmoqda.")
+            await bot.delete_webhook()
+    except Exception as e:
+        print("Webhook tekshiruvi xatosi:", repr(e)[:150])
+    updates = await bot.get_updates(offset=state.get("tg_offset"), timeout=0, allowed_updates=["message", "business_message"])
+    print(f"Chat: {len(updates)} ta yangi xabar, admin_id {'bor' if str(cfg.get('admin_id', '')).strip() else 'YOQ'}")
     admin = str(cfg.get("admin_id", "")).strip()
     greeted = state.setdefault("greeted", [])
     replies = 0
     for u in updates:
         state["tg_offset"] = u.update_id + 1
-        msg = u.message
+        msg = u.message or getattr(u, "business_message", None)
         if not msg or not msg.text or msg.chat.type != "private":
             continue
+        bc_id = getattr(msg, "business_connection_id", None)  # Telegram Business orqali kelgan xabar
+
+        async def say(t, msg=msg, bc_id=bc_id):
+            if bc_id:  # sizning akkauntingiz nomidan, shaxsiy chatga javob
+                await bot.send_message(chat_id=msg.chat_id, text=t, business_connection_id=bc_id)
+            else:
+                await msg.reply_text(t)
+
         text = msg.text.strip()
         uid = str(msg.from_user.id)
         is_admin = bool(admin) and uid == admin
+        if bc_id and is_admin:
+            continue  # akkaunt egasining o'z xabarlariga bot javob bermaydi
         try:
             if text.startswith("/id"):
-                await msg.reply_text(f"Sizning Telegram ID: {uid}")
+                await say(f"Sizning Telegram ID: {uid}")
                 continue
             if text.startswith("/reset") and is_admin:
                 if uid in greeted:
                     greeted.remove(uid)
-                await msg.reply_text("Tayyor: keyingi xabaringizga yana birinchi marta yozgandek javob beraman.")
+                await say("Tayyor: keyingi xabaringizga yana birinchi marta yozgandek javob beraman.")
                 continue
             if replies >= MAX_REPLIES_PER_RUN:
                 continue  # juda ko'p xabar bo'lsa, ortig'i o'tkazib yuboriladi (spamdan himoya)
@@ -627,11 +645,11 @@ async def chat_once(bot, cfg, state):
             first = uid not in greeted
             if first:
                 greeted.append(uid)
-                await msg.reply_text(GREETING)
+                await say(GREETING)
                 if HELLO_RX.match(text):
                     continue
             elif HELLO_RX.match(text):
-                await msg.reply_text("Salom! Savolingizni yozing 🙂")
+                await say("Salom! Savolingizni yozing 🙂")
                 continue
 
             res = None
@@ -643,20 +661,22 @@ async def chat_once(bot, cfg, state):
             cat, reply = res["category"], (res.get("reply") or "").strip()
 
             if cat in ("channel", "football") and reply:
-                await msg.reply_text(reply)
+                await say(reply)
                 continue
             if cat == "ad":
-                await msg.reply_text(REPLY_AD)
+                await say(REPLY_AD)
                 label = "📢 REKLAMA so'rovi"
             elif cat == "personal":
-                await msg.reply_text(REPLY_PERSONAL)
+                await say(REPLY_PERSONAL)
                 label = "👤 Shaxsiy savol"
             else:
-                await msg.reply_text(REPLY_OTHER)
+                await say(REPLY_OTHER)
                 label = "❓ Boshqa xabar"
             if admin and not is_admin:
-                await bot.send_message(chat_id=int(admin), text=f"{label}\nKimdan: {_who(msg)}")
-                await bot.forward_message(chat_id=int(admin), from_chat_id=msg.chat_id, message_id=msg.message_id)
+                await bot.send_message(
+                    chat_id=int(admin),
+                    text=f"{label}\nKimdan: {_who(msg)}\n\n{text[:3500]}",
+                )
         except Exception as e:
             print("Chat javobi xatosi:", repr(e)[:150])
     state["greeted"] = greeted[-3000:]
