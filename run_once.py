@@ -518,29 +518,148 @@ async def matches_once(bot, cfg, state):
 
 
 # ---------------------------------------------------------------- chat javoblari
+OWNER = "Qodirbek"
+MAX_REPLIES_PER_RUN = 15
+
+GREETING = (
+    f"Salom! Men {OWNER}ning yordamchisiman 🤖\n"
+    "Kanal va futbol haqida savollarga o'zim javob beraman. "
+    f"Boshqa masalalarda {OWNER} online bo'lganda o'zi kirib javob beradi."
+)
+REPLY_PERSONAL = f"Bu savolga {OWNER} online bo'lganda o'zi kirib javob beradi 🙌"
+REPLY_AD = f"Reklama bo'yicha xabaringiz {OWNER}ka yetkazildi. U online bo'lganda o'zi kirib javob beradi 🙌"
+REPLY_OTHER = (
+    f"Men faqat kanal va futbol bo'yicha yordam bera olaman. "
+    f"Bu masalada {OWNER} online bo'lganda o'zi kirib javob beradi 🙌"
+)
+HELLO_RX = re.compile(r"^\s*(salom|assalom\w*|hi|hello|hey|привет|/start)\W*$", re.I)
+AD_RX = re.compile(
+    r"reklam|hamkor|homiy|sponsor|promo|\bad\b|\bads\b|advert|narx|necha pul|qancha tur|post qo'?y|pulli|"
+    r"сотрудн|реклам|цена",
+    re.I,
+)
+PERSONAL_RX = re.compile(
+    r"qodirbek|abdurakhim|admin|egasi|kim\s+(siz|sen)|sen kim|siz kim|yoshi|telefon|raqam|instagram|"
+    r"uchrash|tanish|aloqa|bog'?lan",
+    re.I,
+)
+
+
+def _gemini_classify(question, cfg):
+    """Gemini: savolni turlarga ajratadi. Qaytaradi {'category': ..., 'reply': ...} yoki None."""
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        return None
+    model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-2.0-flash"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    system = (
+        f"Sen {OWNER} ismli kanal egasining yordamchi botisan. Kanal: {cfg['channel']}. Kanalda futbol yangiliklari, "
+        "transfer xabarlari, o'yinlar jadvali va katta o'yinlar uchun jonli efir guruhi bor. "
+        f"Jonli efir guruhi havolasi: {cfg.get('group_link', '')}. "
+        "Foydalanuvchi xabarini shu toifalardan biriga ajrat: "
+        "'ad' (reklama, hamkorlik, homiylik, narx, post joylash haqida), "
+        f"'personal' ({OWNER} yoki kanal egasi haqida, uning shaxsiy ma'lumotlari, u bilan bog'lanish, shaxsiy so'rovlar), "
+        "'channel' (shu kanal haqida: nima joylaydi, qanday ishlaydi, jonli efir qayerda, o'yin jadvali qachon), "
+        "'football' (umumiy futbol savollari: klublar, o'yinchilar, qoidalar, tarix), "
+        "'other' (qolgan hamma narsa). "
+        "Faqat JSON qaytar: {\"category\": \"...\", \"reply\": \"...\"}. "
+        "'reply' faqat 'channel' va 'football' uchun to'ldiriladi: o'zbek tilida (lotin), 2-5 gap, do'stona javob. "
+        "Aniq bilmagan narsani (oxirgi natijalar, bugungi o'yinlar, yangi transferlar) o'ylab topma, "
+        f"'Aniq ma'lumot uchun kanalimizni kuzating: {cfg['channel']}' de. Boshqa toifalar uchun reply bo'sh qatorda bo'lsin."
+    )
+    body = json.dumps({
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": [{"text": question[:600]}]}],
+        "generationConfig": {"responseMimeType": "application/json"},
+    }).encode()
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        d = json.loads(r.read())
+    txt = d["candidates"][0]["content"]["parts"][0]["text"].strip()
+    txt = re.sub(r"^```(?:json)?|```$", "", txt).strip()
+    res = json.loads(txt)
+    if res.get("category") not in ("ad", "personal", "channel", "football", "other"):
+        return None
+    return res
+
+
+def _keyword_classify(text):
+    if AD_RX.search(text):
+        return {"category": "ad", "reply": ""}
+    if PERSONAL_RX.search(text):
+        return {"category": "personal", "reply": ""}
+    return {"category": "other", "reply": ""}
+
+
+def _who(msg):
+    u = msg.from_user
+    name = " ".join(x for x in (u.first_name, u.last_name) if x) or "Noma'lum"
+    return f"{name} (@{u.username})" if u.username else f"{name} (ID {u.id})"
+
+
 async def chat_once(bot, cfg, state):
     """Botga shaxsiy yozilgan xabarlarga javob. Har ishga tushishda bir marta tekshiradi."""
     updates = await bot.get_updates(offset=state.get("tg_offset"), timeout=0, allowed_updates=["message"])
     admin = str(cfg.get("admin_id", "")).strip()
+    greeted = state.setdefault("greeted", [])
+    replies = 0
     for u in updates:
         state["tg_offset"] = u.update_id + 1
         msg = u.message
         if not msg or not msg.text or msg.chat.type != "private":
             continue
         text = msg.text.strip()
+        uid = str(msg.from_user.id)
+        is_admin = bool(admin) and uid == admin
         try:
             if text.startswith("/id"):
-                await msg.reply_text(f"Sizning Telegram ID: {msg.from_user.id}")
-            elif text.startswith("/start"):
-                await msg.reply_text("Salom! Men futbol botman ⚽ Yangiliklar va o'yinlar kanalimizda.")
-            elif admin and str(msg.from_user.id) == admin:
-                await msg.reply_text("Salom, admin! Bot ishlayapti ✅")
+                await msg.reply_text(f"Sizning Telegram ID: {uid}")
+                continue
+            if text.startswith("/reset") and is_admin:
+                if uid in greeted:
+                    greeted.remove(uid)
+                await msg.reply_text("Tayyor: keyingi xabaringizga yana birinchi marta yozgandek javob beraman.")
+                continue
+            if replies >= MAX_REPLIES_PER_RUN:
+                continue  # juda ko'p xabar bo'lsa, ortig'i o'tkazib yuboriladi (spamdan himoya)
+            replies += 1
+
+            first = uid not in greeted
+            if first:
+                greeted.append(uid)
+                await msg.reply_text(GREETING)
+                if HELLO_RX.match(text):
+                    continue
+            elif HELLO_RX.match(text):
+                await msg.reply_text("Salom! Savolingizni yozing 🙂")
+                continue
+
+            res = None
+            try:
+                res = await asyncio.to_thread(_gemini_classify, text, cfg)
+            except Exception as e:
+                print("Gemini chat xatosi:", repr(e)[:150])
+            res = res or _keyword_classify(text)
+            cat, reply = res["category"], (res.get("reply") or "").strip()
+
+            if cat in ("channel", "football") and reply:
+                await msg.reply_text(reply)
+                continue
+            if cat == "ad":
+                await msg.reply_text(REPLY_AD)
+                label = "📢 REKLAMA so'rovi"
+            elif cat == "personal":
+                await msg.reply_text(REPLY_PERSONAL)
+                label = "👤 Shaxsiy savol"
             else:
-                await msg.reply_text("Xabaringiz qabul qilindi. Admin tez orada javob beradi 🙌")
-                if admin:
-                    await bot.forward_message(chat_id=int(admin), from_chat_id=msg.chat_id, message_id=msg.message_id)
+                await msg.reply_text(REPLY_OTHER)
+                label = "❓ Boshqa xabar"
+            if admin and not is_admin:
+                await bot.send_message(chat_id=int(admin), text=f"{label}\nKimdan: {_who(msg)}")
+                await bot.forward_message(chat_id=int(admin), from_chat_id=msg.chat_id, message_id=msg.message_id)
         except Exception as e:
             print("Chat javobi xatosi:", repr(e)[:150])
+    state["greeted"] = greeted[-3000:]
 
 
 # ---------------------------------------------------------------- asosiy
