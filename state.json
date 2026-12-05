@@ -407,9 +407,6 @@
   ],
   "morning": "2026-12-05",
   "seen2": [
-    "https://www.bbc.co.uk/sport/football/videos/cq36gj9x0kn9o#7",
-    "https://www.bbc.co.uk/sport/football/articles/cjzx97dz149qo#10",
-    "https://www.bbc.co.uk/sport/football/articles/c6kgdrj9nxgdo#10",
     "https://www.bbc.co.uk/sport/football/articles/cq20x16zxxzeo#10",
     "https://www.bbc.co.uk/sport/football/articles/cmkgdjkr2y70o#10",
     "https://www.bbc.co.uk/sport/football/articles/cj4gndepk312o#10",
@@ -1906,7 +1903,10 @@
     "US-EN-50689315",
     "US-EN-50687251",
     "US-EN-50687523",
-    "US-EN-50687089"
+    "US-EN-50687089",
+    "https://www.bbc.co.uk/sport/football/articles/cjy5x9rw9k59o#0",
+    "https://www.bbc.co.uk/sport/football/articles/c6ly5el9178do#1",
+    "https://www.bbc.co.uk/sport/football/articles/ck3rg1en52r2o#3"
   ],
   "greeted": [
     "8528609012"
