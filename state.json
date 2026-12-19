@@ -423,11 +423,6 @@
   ],
   "morning": "2026-12-19",
   "seen2": [
-    "https://www.bbc.co.uk/sounds/play/p0pt7dsp#1",
-    "https://www.bbc.co.uk/sport/football/articles/cmqlqwd3lp3go#1",
-    "https://www.bbc.co.uk/sport/articles/cqvg20mv2l7vo#1",
-    "https://www.bbc.co.uk/sport/football/articles/c64gnvw975nyo#1",
-    "https://www.bbc.co.uk/sport/football/articles/c6n0l714y2evo#1",
     "https://www.theguardian.com/football/2026/dec/10/champions-league-review-kylian-mbappe-real-madrid-bayern-munich-porto-liverpool",
     "https://www.skysports.com/football/news/12040/13623900/manchester-united-have-got-to-stop-playing-like-a-top-team-away-from-home-and-need-to-play-like-a-relegation-side-says-jamie-carragher",
     "https://www.skysports.com/watch/video/13623907/goal-o-mcburnie-pen-hull-2-0-tottenham-hotspur",
@@ -1922,7 +1917,12 @@
     "US-EN-50825533",
     "https://www.teamtalk.com/?p=2503896",
     "https://www.football365.com/?p=937680",
-    "https://www.football365.com/?p=937673"
+    "https://www.football365.com/?p=937673",
+    "https://www.theguardian.com/football/live/2026/dec/19/manchester-city-hull-leeds-fulham-bournemouth-coventry-premier-league-updates",
+    "https://www.skysports.com/football/bournemouth-vs-coventry-city/live/559595",
+    "https://www.skysports.com/football/manchester-city-vs-hull-city/live/559601",
+    "https://www.teamtalk.com/?p=2503908",
+    "https://www.football365.com/?p=937685"
   ],
   "greeted": [
     "8528609012"
